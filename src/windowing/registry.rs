@@ -334,9 +334,10 @@ pub async fn move_window(window: &WindowInfo, x: i32, y: i32) -> Result<String> 
         GNOME_SHELL_EXTENSION_BACKEND => {
             gnome::move_extension_window(window.window_id, x, y).await
         }
+        KWIN_BACKEND => kwin::move_window(window.window_id, x, y).await,
         X11_BACKEND => x11::move_window(window.window_id, x, y).await,
         backend => Err(anyhow!(
-            "Window backend {backend} cannot move windows; move_window needs the computer-use-linux GNOME Shell extension or a generic X11/EWMH session."
+            "Window backend {backend} cannot move windows; move_window needs KWin, the computer-use-linux GNOME Shell extension, or X11/EWMH."
         )),
     }
 }
@@ -346,9 +347,10 @@ pub async fn resize_window(window: &WindowInfo, width: i32, height: i32) -> Resu
         GNOME_SHELL_EXTENSION_BACKEND => {
             gnome::resize_extension_window(window.window_id, width, height).await
         }
+        KWIN_BACKEND => kwin::resize_window(window.window_id, width, height).await,
         X11_BACKEND => x11::resize_window(window.window_id, width, height).await,
         backend => Err(anyhow!(
-            "Window backend {backend} cannot resize windows; resize_window needs the computer-use-linux GNOME Shell extension or a generic X11/EWMH session."
+            "Window backend {backend} cannot resize windows; resize_window needs KWin, the computer-use-linux GNOME Shell extension, or X11/EWMH."
         )),
     }
 }

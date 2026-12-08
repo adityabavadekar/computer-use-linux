@@ -163,6 +163,133 @@ pub async fn activate_window(window_id: u64) -> Result<()> {
     call_kwin_activate_script(&uuid).await
 }
 
+pub async fn move_window(window_id: u64, x: i32, y: i32) -> Result<String> {
+    let uuid = kwin_uuid_for_window_id(window_id).await?.with_context(|| {
+        format!("No KWin window matched window_id {window_id} during move_window")
+    })?;
+    call_kwin_geometry_script(&uuid, Some((x, y)), None).await?;
+    Ok(format!("Moved KWin window {window_id} to ({x}, {y})."))
+}
+
+pub async fn resize_window(window_id: u64, width: i32, height: i32) -> Result<String> {
+    let uuid = kwin_uuid_for_window_id(window_id).await?.with_context(|| {
+        format!("No KWin window matched window_id {window_id} during resize_window")
+    })?;
+    call_kwin_geometry_script(&uuid, None, Some((width, height))).await?;
+    Ok(format!(
+        "Resized KWin window {window_id} to {width}x{height}."
+    ))
+}
+
+async fn call_kwin_geometry_script(
+    uuid: &str,
+    pos: Option<(i32, i32)>,
+    size: Option<(i32, i32)>,
+) -> Result<()> {
+    let uuid = uuid.to_string();
+    let json = call_kwin_script(
+        KwinCallbackKind::Result,
+        move |service_name, callback_object_path, plugin_name| {
+            let script = kwin_geometry_script_source(
+                service_name,
+                callback_object_path,
+                plugin_name,
+                &uuid,
+                pos,
+                size,
+            )?;
+            write_kwin_script_file(plugin_name, &script)
+        },
+    )
+    .await?;
+    let result: KwinScriptResult =
+        serde_json::from_str(&json).context("failed to parse KWin geometry script output")?;
+    if result.ok {
+        Ok(())
+    } else {
+        bail!(
+            "KWin geometry script failed: {}",
+            result.error.unwrap_or_else(|| "unknown error".to_string())
+        );
+    }
+}
+
+fn kwin_geometry_script_source(
+    service_name: &str,
+    callback_object_path: &str,
+    plugin_name: &str,
+    uuid: &str,
+    pos: Option<(i32, i32)>,
+    size: Option<(i32, i32)>,
+) -> Result<String> {
+    let target_uuid = normalize_kwin_uuid(uuid).context("KWin geometry update requires a uuid")?;
+    let service_name = serde_json::to_string(service_name)?;
+    let object_path = serde_json::to_string(callback_object_path)?;
+    let interface = serde_json::to_string(KWIN_CALLBACK_INTERFACE)?;
+    let plugin_name_json = serde_json::to_string(plugin_name)?;
+    let target_uuid = serde_json::to_string(&target_uuid)?;
+    let pos_x = pos.map(|(x, _)| x.to_string()).unwrap_or_else(|| "null".to_string());
+    let pos_y = pos.map(|(_, y)| y.to_string()).unwrap_or_else(|| "null".to_string());
+    let size_w = size.map(|(w, _)| w.to_string()).unwrap_or_else(|| "null".to_string());
+    let size_h = size.map(|(_, h)| h.to_string()).unwrap_or_else(|| "null".to_string());
+
+    Ok(format!(
+        r#"(function() {{
+    var serviceName = {service_name};
+    var objectPath = {object_path};
+    var iface = {interface};
+    var pluginName = {plugin_name_json};
+    var targetUuid = {target_uuid};
+
+    function send(payload) {{
+        payload.backend = "kwin";
+        payload.pluginName = pluginName;
+        callDBus(serviceName, objectPath, iface, "ReceiveResult", JSON.stringify(payload));
+    }}
+
+    function normalizeUuid(value) {{
+        if (value === null || value === undefined) return null;
+        var text = String(value).trim().toLowerCase();
+        if (text.charAt(0) === "{{" && text.charAt(text.length - 1) === "}}") {{
+            text = text.substring(1, text.length - 1);
+        }}
+        return text.length > 0 ? text : null;
+    }}
+
+    function listWindows() {{
+        try {{ if (typeof workspace.windowList === "function") return workspace.windowList(); }} catch (e) {{}}
+        try {{ if (typeof workspace.clientList === "function") return workspace.clientList(); }} catch (e) {{}}
+        return [];
+    }}
+
+    try {{
+        var target = null;
+        var wins = listWindows();
+        for (var i = 0; i < wins.length; i++) {{
+            var w = wins[i];
+            var id = normalizeUuid(w.uuid) || normalizeUuid(w.internalId);
+            if (id === targetUuid) {{
+                target = w;
+                break;
+            }}
+        }}
+        if (!target) throw new Error("window not found: " + targetUuid);
+        try {{ target.setMaximize(false, false); }} catch (e) {{}}
+        var cur = target.frameGeometry;
+        var nx = {pos_x} !== null ? {pos_x} : cur.x;
+        var ny = {pos_y} !== null ? {pos_y} : cur.y;
+        var nw = {size_w} !== null ? {size_w} : cur.width;
+        var nh = {size_h} !== null ? {size_h} : cur.height;
+        target.frameGeometry = {{ x: nx, y: ny, width: nw, height: nh }};
+        send({{ ok: true, error: null }});
+    }} catch (err) {{
+        send({{ ok: false, error: String(err) }});
+    }}
+}})();
+"#
+    ))
+}
+
 async fn kwin_uuid_for_window_id(window_id: u64) -> Result<Option<String>> {
     let json = call_kwin_window_script().await?;
     let snapshot = parse_kwin_snapshot(&json)?;
